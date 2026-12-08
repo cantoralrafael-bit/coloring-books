@@ -420,38 +420,8 @@ class ColoringBookGenerator:
             # Traditional approach for direct line art generation
             full_prompt = f"{prompt}, BOLD AND EASY coloring book style, EXTRA THICK black outlines, LARGE simple shapes, MINIMAL detail, pure black lines on white background, NO shading NO gradients NO gray tones, simple chunky shapes easy to color, thick bold lineart, cartoon style simplicity, big areas to fill with color, no intricate patterns, no fine details"
 
-        # URL-encode the prompt
-        encoded_prompt = urllib.parse.quote(full_prompt)
-
-        # Pollinations.ai API - completely free, no auth needed
-        url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={size[0]}&height={size[1]}&nologo=true&model=flux"
-
-        try:
-            logger.info(f"  Requesting from Pollinations.ai...")
-            response = requests.get(url, timeout=120)
-
-            if response.status_code == 200:
-                content_type = response.headers.get('content-type', '')
-                if 'image' in content_type or len(response.content) > 10000:
-                    logger.info(f"  Success! Got {len(response.content)} bytes")
-                    return response.content
-                else:
-                    logger.warning(f"  Unexpected response: {content_type}")
-            else:
-                logger.warning(f"  Pollinations error: {response.status_code}")
-
-        except requests.exceptions.Timeout:
-            logger.warning("  Pollinations timed out, retrying...")
-            try:
-                response = requests.get(url, timeout=180)
-                if response.status_code == 200:
-                    return response.content
-            except Exception as e:
-                logger.warning(f"  Retry failed: {e}")
-        except Exception as e:
-            logger.warning(f"  Pollinations error: {e}")
-
-        return None
+        from pollinations_client import generate_image
+        return generate_image(full_prompt, width=size[0], height=size[1], timeout=180)
 
     def generate_image_huggingface(self, prompt: str, size: tuple = (1024, 1024)) -> Optional[bytes]:
         """Generate a coloring page using HuggingFace free inference API."""
@@ -908,8 +878,9 @@ class ColoringBookGenerator:
             else:
                 logger.warning(f"  ✗ Failed to generate page {i+1}")
 
-            # Rate limiting
-            time.sleep(2)
+            # Rate limiting (Pollinations pacing is handled in pollinations_client)
+            if self.backend != "pollinations":
+                time.sleep(RATE_LIMIT_DELAY_SECONDS)
 
         # Save metadata using helper method
         self._save_book_metadata(book_dir, title, theme, num_pages, generated, timestamp)

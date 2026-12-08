@@ -68,11 +68,11 @@ def generate_cover(theme: str, custom_title: str = None, custom_subtitle: str = 
         True if successful, False otherwise
     """
 
-    if theme not in COVER_DESIGNS:
-        logger.error(f"Unknown theme: {theme}")
-        return False
-
-    design = COVER_DESIGNS[theme]
+    design = COVER_DESIGNS.get(theme) or {
+        "title": theme.replace("_", " ").title(),
+        "subtitle": "Adult Coloring Book",
+        "description": f"intricate {theme.replace('_', ' ')} themed line art illustrations",
+    }
     title = custom_title or design["title"]
     subtitle = custom_subtitle or design["subtitle"]
 
@@ -84,31 +84,27 @@ def generate_cover(theme: str, custom_title: str = None, custom_subtitle: str = 
     vertical portrait orientation, professional graphic design,
     print-ready quality, eye-catching and marketable"""
 
-    encoded_prompt = urllib.parse.quote(prompt)
-
-    # KDP cover dimensions
-    # For 8.5x11 book: approximately 2550x3300 at 300 DPI
-    # Using 1700x2200 for good quality at reasonable size
-    url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1700&height=2200&nologo=true&model=flux"
+    from pollinations_client import generate_image
 
     try:
         logger.info(f"Generating cover for theme: {theme}")
         logger.info(f"  Title: {title}")
-        response = requests.get(url, timeout=180)
+        # Using 1700x2200 (portrait) for good quality at reasonable size
+        image_bytes = generate_image(" ".join(prompt.split()), width=1700, height=2200, timeout=180)
 
-        if response.status_code == 200 and len(response.content) > 10000:
+        if image_bytes:
             output_dir.mkdir(parents=True, exist_ok=True)
 
             # Save cover
             safe_title = title.replace(" ", "_").replace("'", "").replace(":", "")
             cover_path = output_dir / f"cover_{theme}_{safe_title}.png"
-            cover_path.write_bytes(response.content)
+            cover_path.write_bytes(image_bytes)
 
             logger.info(f"✓ Cover saved: {cover_path.name}")
-            logger.info(f"  Size: {len(response.content) / 1024:.1f} KB")
+            logger.info(f"  Size: {len(image_bytes) / 1024:.1f} KB")
             return True
         else:
-            logger.error(f"✗ Failed: HTTP {response.status_code}")
+            logger.error("✗ Failed: no image returned")
             return False
 
     except Exception as e:
