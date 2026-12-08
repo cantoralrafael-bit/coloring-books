@@ -1,0 +1,149 @@
+name: Build coloring book
+
+# Run from the Actions tab: "Build coloring book" -> "Run workflow".
+on:
+  workflow_dispatch:
+    inputs:
+      theme:
+        description: "Theme"
+        type: choice
+        default: mandalas
+        options:
+          - mandalas
+          - animals
+          - nature
+          - geometric
+          - fantasy
+          - patterns
+          - inspirational
+          - ocean
+          - flowers
+          - zen
+          - christmas
+          - halloween
+          - celtic
+          - japanese
+          - space
+          - food
+          - architecture
+      pages:
+        description: "Number of coloring pages"
+        type: number
+        default: 30
+      title:
+        description: "Book title (leave blank to use the theme's name)"
+        type: string
+        default: ""
+      lineart_method:
+        description: "Line weight: enhanced (thick), standard, detailed (fine)"
+        type: choice
+        default: enhanced
+        options: [enhanced, standard, detailed]
+  # To also build one book automatically every Monday, uncomment these lines.
+  # Scheduled runs use the default inputs above (mandalas, 30 pages) unless
+  # THEME / PAGES are changed in the "Resolve inputs" step.
+  # schedule:
+  #   - cron: "0 12 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coloring-book
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Standard runner: free and unlimited on public repositories.
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      # Optional. Free key from https://enter.pollinations.ai removes the
+      # watermark and the 15-second anonymous rate limit. Add it under
+      # Settings -> Secrets and variables -> Actions -> POLLINATIONS_API_KEY.
+      POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          # Headless OpenCV avoids GUI libraries the runner doesn't have.
+          pip uninstall -y opencv-python
+          pip install "opencv-python-headless>=4.8.0"
+
+      - name: Resolve inputs
+        id: cfg
+        env:
+          IN_THEME: ${{ inputs.theme }}
+          IN_PAGES: ${{ inputs.pages }}
+          IN_TITLE: ${{ inputs.title }}
+          IN_METHOD: ${{ inputs.lineart_method }}
+        run: |
+          echo "theme=${IN_THEME:-mandalas}" >> "$GITHUB_OUTPUT"
+          echo "pages=${IN_PAGES:-30}" >> "$GITHUB_OUTPUT"
+          echo "method=${IN_METHOD:-enhanced}" >> "$GITHUB_OUTPUT"
+          {
+            echo "title<<__END__"
+            echo "${IN_TITLE}"
+            echo "__END__"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate book (pages, PDF, cover)
+        env:
+          THEME: ${{ steps.cfg.outputs.theme }}
+          PAGES: ${{ steps.cfg.outputs.pages }}
+          TITLE: ${{ steps.cfg.outputs.title }}
+          METHOD: ${{ steps.cfg.outputs.method }}
+        run: |
+          args=(--theme "$THEME" --pages "$PAGES" --lineart-method "$METHOD")
+          if [ -n "$TITLE" ]; then args+=(--title "$TITLE"); fi
+          python complete_book_workflow.py "${args[@]}"
+
+      - name: Check result and write summary
+        id: check
+        if: always()
+        run: |
+          python - <<'EOF'
+          import json, os, pathlib, sys
+          books = sorted(pathlib.Path("output").glob("*/metadata.json"), key=lambda p: p.stat().st_mtime)
+          if not books:
+              sys.exit("No book was produced.")
+          book = books[-1].parent
+          meta = json.loads(books[-1].read_text())
+          pdfs = list(book.glob("*.pdf"))
+          covers = list((book / "cover").glob("*.png"))
+          made, wanted = meta.get("generated", 0), meta.get("pages", 0)
+          lines = [
+              f"## {meta.get('title')}",
+              f"- Theme: `{meta.get('theme')}`",
+              f"- Pages: **{made} of {wanted}** generated",
+              f"- PDF: {'yes' if pdfs else '**missing**'}",
+              f"- Cover: {'yes' if covers else '**missing**'}",
+              "",
+              "Download everything from **Artifacts** at the bottom of this run page.",
+          ]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"dir={book}\nname={book.name}\n")
+          print("\n".join(lines))
+          if not pdfs or made == 0:
+              sys.exit("Book is incomplete: no PDF or no pages.")
+          if made < wanted:
+              print(f"::warning::Only {made} of {wanted} pages were generated.")
+          EOF
+
+      - name: Upload book
+        if: always() && steps.check.outputs.dir != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.check.outputs.name }}
+          path: ${{ steps.check.outputs.dir }}
+          retention-days: 30
+          if-no-files-found: error
